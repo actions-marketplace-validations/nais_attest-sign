@@ -10,7 +10,9 @@ This action automates container image supply chain security by:
 - Creating attestations for vulnerability scanning results
 - Caching database artifacts for performance optimization
 
-**Prerequisites:** You must be authenticated to the registry where attestations and signatures are uploaded.
+**Prerequisites:**
+- A **Linux runner** (x86_64 or arm64). The action installs Trivy, cosign and cyclonedx-cli as Linux binaries and uses `sudo`; it does not run on macOS or Windows runners.
+- Authentication to the registry where attestations and signatures are uploaded.
 
 ## Inputs
 
@@ -19,6 +21,7 @@ This action automates container image supply chain security by:
 | `image_ref` | ✅ Yes | - | Full image reference in the form `<image>@<digest>` (e.g., `europe-north1-docker.pkg.dev/nais-io/nais/images/app@sha256:abc123...`) |
 | `sbom` | ❌ No | `auto-generate-for-me-please.json` | Path to existing SBOM in CycloneDX format. If not provided, SBOM is auto-generated from the image manifest. |
 | `additional_sboms` | ❌ No | `''` | Newline-separated list of extra CycloneDX SBOM files to merge with the primary SBOM before attestation. Missing files fail the action. |
+| `sbom_check` | ❌ No | `warn` | How the SBOM is checked before attestation: `warn` reports schema errors and lint findings without failing the build; `error` fails the build on a schema error or a broken dependency graph; `off` skips checking. Advisory notes never fail the build. SBOM merging is independent of this setting. |
 | `trivy_java_db_repositories` | ❌ No | `europe-north1-docker.pkg.dev/nais-io/github-ptc/aquasecurity/trivy-java-db:1,public.ecr.aws/aquasecurity/trivy-java-db,ghcr.io/aquasecurity/trivy-java-db:1` | Comma-separated list of container registries to use for Trivy Java DB mirror fallback |
 
 ## Outputs
@@ -89,10 +92,13 @@ Use this when you want one combined CycloneDX SBOM with both image dependencies 
 
 1. **Validation**: Ensures the image reference is in the correct format (`<image>@<digest>`)
 2. **Trivy Java DB Caching**: Fetches and caches the Trivy Java database using multiple repository mirrors to avoid rate limiting
-3. **SBOM Generation**: Uses Trivy (v0.70.0) to scan the image and generate a CycloneDX SBOM unless one is provided
+3. **SBOM Generation**: Uses a pinned Trivy release to scan the image and generate a CycloneDX SBOM unless one is provided
 4. **SBOM Merge**: Merges the primary SBOM with any extra CycloneDX SBOM files if `additional_sboms` is set
-5. **Security Signing**: Uses cosign (v3.0.6) to sign the image and create attestations with the final SBOM
-6. **Output**: Returns the final SBOM path for downstream use
+5. **SBOM Validation**: Unless `sbom_check: off`, runs CycloneDX schema validation and lint checks without rewriting the final SBOM. Schema errors and unknown dependency references fail the build in `error` mode. In `warn` mode the findings are reported and the SBOM is attested as-is. Shared `purl` values and CycloneDX versions outside the reviewed range (1.4–1.7) are advisory notes. Duplicate `bom-ref` values are not repaired and may go undetected by these checks.
+6. **Security Signing**: Uses cosign (v3.1.6) to sign the image and create attestations with the final SBOM
+7. **Output**: Returns the final SBOM path for downstream use
+
+Trivy is installed directly from GitHub Releases and checked against pinned SHA-256 hashes before installation. This is a temporary workaround for the upstream installer's `get.trivy.dev` dependency. Installation and scan failures still fail the build. When updating Trivy, change only the version and both architecture hashes in `scripts/trivy-release.sh`.
 
 ### Performance Optimization
 
@@ -114,3 +120,14 @@ The action caches the `trivy-java-db` artifact which is updated weekly by the Tr
 - Cache is automatically invalidated when the database digest changes
 - No manual cache management is required
 - Significantly reduces GitHub API rate limiting impact on subsequent runs
+
+## Commit Message Convention
+
+Releases are managed by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org/). Commit type determines the changelog section and version bump, so use the type that matches the actual change:
+
+- `fix:` — bug fixes (patch bump)
+- `feat:` — new features (minor bump)
+- `build(deps):` / `chore(deps):` — pinned tool or dependency version bumps (e.g. Trivy, cosign), including manual updates that aren't from Dependabot
+- `chore:`, `docs:`, `style:`, `refactor:`, `test:`, `ci:` — no release triggered
+
+Do not use `fix:` for a version bump alone; it misrepresents the change as a bug fix in the changelog.

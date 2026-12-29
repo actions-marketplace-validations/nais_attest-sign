@@ -5,6 +5,8 @@ on:
     branches:
       - '**'
 
+permissions: {}
+
 concurrency:
   group: attest-sign-ci-${{ github.ref }}
   cancel-in-progress: true
@@ -38,7 +40,7 @@ jobs:
 
       - name: Push docker image to GAR
         id: docker_build_push
-        uses: nais/docker-build-push@8e41f1f58749b9248e376c25d33bfbdd2b1163c0 # ratchet:nais/docker-build-push@v0
+        uses: nais/docker-build-push@2cbd64fdee88210aa12d6e871b4672f036a55ee7 # ratchet:nais/docker-build-push@v0
         with:
           team: nais-verification
           tag: ${{ steps.tags.outputs.image_tag }}
@@ -53,6 +55,7 @@ jobs:
           sbom: auto-generate-for-me-please.json
           additional_sboms: |
             test/npm-sbom.json
+          sbom_check: error
 
       - name: Verify merged SBOM output
         env:
@@ -63,6 +66,7 @@ jobs:
           sbom="$FINAL_SBOM"
           test -f "$sbom"
 
+          test "$(jq -r '.specVersion' "$sbom")" = "1.7"
           jq -e '.components[] | select(.name == "npm-lib" and .version == "1.2.3")' "$sbom" >/dev/null
 
           component_count=$(jq '.components | length' "$sbom")
@@ -75,6 +79,53 @@ jobs:
         id: image_ref
         run: |
           echo "image_ref=${{ steps.docker_build_push.outputs.image }}" >> "$GITHUB_OUTPUT"
+
+  sbom-scripts:
+    name: SBOM validation and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v7.0.1
+
+      - name: Install cyclonedx-cli
+        run: bash scripts/install-cyclonedx-cli.sh
+
+      - name: lint-sbom.sh
+        run: bash test/lint-sbom-test.sh
+
+  trivy-install:
+    name: Trivy cold installation
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v7.0.1
+
+      - name: install-trivy.sh tests
+        run: bash test/install-trivy-test.sh
+
+      - name: Install Trivy
+        run: bash scripts/install-trivy.sh
+
+      - name: Verify version and generate SBOM
+        run: |
+          set -euo pipefail
+          source scripts/trivy-release.sh
+          trivy --version | grep -Fx "Version: ${TRIVY_VERSION#v}"
+          docker build -t attest-sign-trivy-test test
+          docker save attest-sign-trivy-test -o "$RUNNER_TEMP/image.tar"
+          trivy image --input "$RUNNER_TEMP/image.tar" --skip-db-update \
+            --format cyclonedx --output "$RUNNER_TEMP/sbom.json"
+          jq -e '.bomFormat == "CycloneDX" and (.components | length > 0)' "$RUNNER_TEMP/sbom.json"
 
   deploy-preview:
     name: Deploy preview job to dev
@@ -106,7 +157,7 @@ jobs:
           echo "name=${name}" >> "$GITHUB_OUTPUT"
 
       - name: Deploy preview to NAIS
-        uses: nais/deploy/actions/deploy@849e900e3cfa7faf7ad1532bb3a3e6499c932199 # ratchet:nais/deploy/actions/deploy@v2
+        uses: nais/deploy/actions/deploy@427e29c94d911626a023a76f402f6dcae1f840b7 # ratchet:nais/deploy/actions/deploy@v3
         env:
           CLUSTER: dev-gcp
           RESOURCE: test/nais.yml

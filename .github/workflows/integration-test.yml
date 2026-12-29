@@ -1,0 +1,55 @@
+name: Deploy Attest Sign Integration Test
+
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+concurrency:
+  group: attest-sign-integration-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build container and push to GAR
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v7.0.1
+
+      - name: Compute deployment tag
+        id: tags
+        run: |
+          set -e
+
+          deploy_tag="main-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          echo "deploy_tag=${deploy_tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Push docker image to GAR
+        id: docker_build_push
+        uses: nais/docker-build-push@2cbd64fdee88210aa12d6e871b4672f036a55ee7 # ratchet:nais/docker-build-push@v0
+        with:
+          team: nais-verification
+          tag: ${{ steps.tags.outputs.deploy_tag }}
+          salsa: 'false'
+          docker_context: 'test'
+
+      - name: Attest and sign test image
+        uses: './'
+        with:
+          image_ref: ${{ steps.docker_build_push.outputs.image }}
+
+      - name: Deploy attest-sign-integration-test to NAIS
+        uses: nais/deploy/actions/deploy@427e29c94d911626a023a76f402f6dcae1f840b7 # ratchet:nais/deploy/actions/deploy@v3
+        env:
+          CLUSTER: dev-gcp
+          RESOURCE: test/nais.yml
+          VAR: image=${{ steps.docker_build_push.outputs.image }},name=attest-sign-integration-test
